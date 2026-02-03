@@ -13,6 +13,7 @@ OUTPUT_CSV = "dubnationhq_top_comments.csv"
 OUTPUT_HTML = "dubnationhq_top_comments.html"
 DEFAULT_NUM_POSTS = 2
 TOP_N_COMMENTS = 20
+AUTHOR_FILTER = None
 
 # --- Substack login storage (do not alter archive logic) ---
 STATE_PATH = "substack_state.json"
@@ -23,25 +24,47 @@ LOGIN_URL = "https://substack.com/sign-in"
 # -------- CLI: number of posts OR a cutoff date (YYYY-MM-DD) --------
 cutoff = None
 if len(sys.argv) > 1:
-    arg = sys.argv[1]
-    if arg in ("-h", "--help"):
-        print("Usage: python topComments.py [N | YYYY-MM-DD]\n\n"
-              "Provide an integer to scrape that many latest posts (default: 2),\n"
-              "or a cutoff date to scrape posts on/after that date.\n"
-              "Examples:\n"
-              "  python topComments.py            # scrape default number of posts\n"
-              "  python topComments.py 5          # scrape 5 latest posts\n"
-              "  python topComments.py 2024-12-01 # scrape posts on/after Dec 1, 2024")
-        sys.exit(0)
-    try:
-        NUM_POSTS = int(arg)
-    except ValueError:
+    args = sys.argv[1:]
+    primary = None
+    while args:
+        arg = args.pop(0)
+        if arg in ("-h", "--help"):
+            print(
+                "Usage: python topComments.py [--author NAME_SUBSTRING] [N | YYYY-MM-DD]\n\n"
+                "Provide an integer to scrape that many latest posts (default: 2),\n"
+                "or a cutoff date to scrape posts on/after that date.\n"
+                "Use --author to only include comments whose author name contains the substring.\n"
+                "Examples:\n"
+                "  python topComments.py                        # scrape default number of posts\n"
+                "  python topComments.py 5                      # scrape 5 latest posts\n"
+                "  python topComments.py 2024-12-01             # scrape posts on/after Dec 1, 2024\n"
+                "  python topComments.py --author Curry 5       # scrape 5 posts, only Steph-related authors"
+            )
+            sys.exit(0)
+        elif arg in ("--author", "-a"):
+            if not args:
+                print("❌ --author requires a value")
+                sys.exit(1)
+            AUTHOR_FILTER = args.pop(0).strip()
+        else:
+            if primary is None:
+                primary = arg
+            else:
+                print("❌ Too many positional arguments. Use -h for help.")
+                sys.exit(1)
+
+    if primary:
         try:
-            cutoff = datetime.strptime(arg, "%Y-%m-%d")
-            NUM_POSTS = None
+            NUM_POSTS = int(primary)
         except ValueError:
-            print("❌ Invalid argument. Use either an integer (number of posts) or a date in YYYY-MM-DD format.")
-            sys.exit(1)
+            try:
+                cutoff = datetime.strptime(primary, "%Y-%m-%d")
+                NUM_POSTS = None
+            except ValueError:
+                print("❌ Invalid argument. Use either an integer (number of posts) or a date in YYYY-MM-DD format.")
+                sys.exit(1)
+    else:
+        NUM_POSTS = DEFAULT_NUM_POSTS
 else:
     NUM_POSTS = DEFAULT_NUM_POSTS
 
@@ -214,9 +237,9 @@ async def extract_comments_from_post(page, title, post_url, date, post_idx, tota
         like_el = await node.query_selector('div.like-count')
         likes_text = (await like_el.inner_text()) if like_el else ""
         digits = "".join(ch for ch in likes_text if ch.isdigit())
-        if not digits:
+        if not digits and not AUTHOR_FILTER:
             continue
-        likes = int(digits)
+        likes = int(digits) if digits else 0
 
         author = await _extract_author(node)
 
@@ -235,8 +258,14 @@ async def extract_comments_from_post(page, title, post_url, date, post_idx, tota
             "parent_id": str(pid) if pid else None,
         })
 
-    top_comments = sorted(comments, key=lambda c: c["likes"], reverse=True)[:TOP_N_COMMENTS]
-    print(f"   ✅ Selected top {len(top_comments)} comments")
+    if AUTHOR_FILTER:
+        needle = AUTHOR_FILTER.lower()
+        filtered = [c for c in comments if needle in (c.get("author") or "").lower()]
+        top_comments = sorted(filtered, key=lambda c: c["likes"], reverse=True)
+        print(f"   ✅ Matched {len(top_comments)} comments for author filter '{AUTHOR_FILTER}'")
+    else:
+        top_comments = sorted(comments, key=lambda c: c["likes"], reverse=True)[:TOP_N_COMMENTS]
+        print(f"   ✅ Selected top {len(top_comments)} comments")
 
     by_id = {c["id"]: c for c in top_comments if c.get("id")}
     children = {cid: [] for cid in by_id.keys()}
